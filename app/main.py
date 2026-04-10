@@ -1,5 +1,6 @@
 from fastapi import FastAPI
 from api.routes.router import router
+from jwt import jwt
 
 from database.connection import Base, engine
 
