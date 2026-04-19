@@ -1,4 +1,5 @@
 from sqlalchemy import Column, Integer, String, Time
+from sqlalchemy.orm import relationship
 from database.connection import Base
 
 class TaskModel(Base):
@@ -12,3 +13,6 @@ class TaskModel(Base):
     priority = Column(String, nullable=False)  # Baja, Media, Alta
     task_type = Column(String, nullable=False)  # Salud, Hogar, Estudio, Trabajo personal, Ocio
     frecuency = Column(String, nullable=False)  # Diaria, Interdiaria, Semanal
+
+     # 🔥 relación inversa
+    scheduled_tasks = relationship("ScheduledTaskModel", back_populates="task")

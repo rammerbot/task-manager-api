@@ -1,7 +1,8 @@
 import streamlit as st
 import requests
+import pandas as pd
 
-from services.get_headers import api_post
+from services.get_headers import api_post, api_request
 
 
 # Formulario para editar el perfil del usuario
@@ -128,3 +129,103 @@ def login_form():
             st.rerun()  # 🔥 IMPORTANTE
         else:
             st.error("Credenciales inválidas")
+
+
+def generate_schedule():
+
+    st.title("📅 Generar planificación automática")
+
+    if st.button("Generar agenda"):
+
+        with st.spinner("Generando agenda..."):
+
+            res = api_post("generate_schedule", {})
+
+        # 🔴 manejar errores reales
+        if not res:
+            st.error("Error de conexión con el backend")
+            return
+
+        if res.status_code != 200:
+            st.error(f"Error {res.status_code}: {res.text}")
+            return
+
+        data = res.json()
+
+        st.success(data.get("message", "Agenda generada"))
+
+        tasks = data.get("tasks", [])
+
+        if not tasks:
+            st.warning("No se generaron tareas")
+            return
+
+        # 🔥 normalizar datos (MUY IMPORTANTE)
+        for t in tasks:
+            t["start_time"] = str(t["start_time"])
+            t["end_time"] = str(t["end_time"])
+
+        df = pd.DataFrame(tasks)
+
+        st.subheader("📊 Agenda generada (preview)")
+        st.dataframe(df, use_container_width=True)
+
+def edit_task_form(task_id: int):
+    st.title("✏️ Editar tarea")
+
+    task = st.session_state.get("edit_task")
+
+    if not task:
+        st.warning("No hay tarea seleccionada")
+        return
+
+    with st.form("edit_task_form"):
+
+        name = st.text_input("Nombre", value=task["task_name"])
+        description = st.text_area("Descripción", value=task["task_description"])
+        flexible = st.checkbox("Flexible", value=bool(task["flexible"]))
+
+        task_type = st.selectbox(
+            "Tipo",
+            ["Salud", "Hogar", "Estudio", "Trabajo personal", "Ocio"],
+            index=["Salud", "Hogar", "Estudio", "Trabajo personal", "Ocio"].index(task["task_type"])
+        )
+
+        priority = st.selectbox(
+            "Prioridad",
+            ["Baja", "Media", "Alta"],
+            index=["Baja", "Media", "Alta"].index(task["priority"])
+        )
+
+        frecuency = st.selectbox(
+            "Frecuencia",
+            ["Diaria", "Interdiaria", "Semanal"],
+            index=["Diaria", "Interdiaria", "Semanal"].index(task["frecuency"])
+        )
+
+        submit = st.form_submit_button("Guardar cambios")
+
+    if submit:
+
+        payload = {
+            "task_name": name,
+            "task_description": description,
+            "flexible": flexible,
+            "task_type": task_type,
+            "priority": priority,
+            "frecuency": frecuency
+        }
+
+        res = api_request("PUT", f"update_tasks/{task['id']}", payload)
+
+        if res and res.status_code == 200:
+            st.success("Tarea actualizada")
+            st.session_state.page = "tasks"
+            st.rerun()
+        else:
+            st.error("Error al actualizar")
+
+    if st.button("⬅ Volver"):
+        st.session_state.view = "list"
+        st.session_state.edit_task_id = None
+        st.rerun()

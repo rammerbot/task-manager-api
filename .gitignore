@@ -1,0 +1,27 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Environments
+.venv/
+env/
+manager_env/
+venv/
+ENV/
+
+# Streamlit specific
+.streamlit/config.toml
+.streamlit/credentials.toml
+
+# FastAPI / Environment variables
+.env
+.flaskenv
+
+# Database (if using SQLite)
+*.db
+*.sqlite3
+
+# OS generated files
+.DS_Store
+Thumbs.db

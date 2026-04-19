@@ -76,3 +76,6 @@ class Login(BaseModel):
     name : str = Field(example="Rhamer")
     password : str = Field(example="password123")
 
+class UpdateTaskStatus(BaseModel):
+    status: str 
+    
