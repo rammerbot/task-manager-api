@@ -38,27 +38,41 @@ def init_session():
 def sidebar_menu():
     """Menú lateral estable"""
     with st.sidebar:
-        selected = option_menu(
-            menu_title="Menú",
-            options=[
-                "Login",
-                "Perfil",
-                "Datos de Trabajo",
-                "Tareas Fijas",
-                "Agenda",
-                "Rendimiento"
-            ],
-            icons=[
-                "person",
-                "person",
-                "briefcase",
-                "check2-square",
-                "calendar",
-                "bar-chart"
-            ],
-            menu_icon="cast",
-            default_index=0,
-        )
+        if not st.session_state.token:
+            selected = option_menu(
+                menu_title="Menú",
+                options=[
+                    "Login",
+                ],
+                icons=[
+                    "person",
+                ],
+                menu_icon="cast",
+                default_index=0,
+            )
+        else:
+            selected = option_menu(
+                menu_title="Menú",
+                options=[
+                    "Perfil",
+                    "Datos de Trabajo",
+                    "Tareas Fijas",
+                    "Agregar Tarea",
+                    "Agenda",
+                    "Rendimiento"
+                ],
+                icons=[
+                    "person",
+                    "briefcase",
+                    "check-square",
+                    "plus-square",
+                    "calendar3",
+                    "bar-chart"
+                ],
+                menu_icon="cast",
+                default_index=0,
+            )
+
     return selected
 
 
@@ -96,8 +110,8 @@ def router(selected):
         elif st.session_state.view == "edit":
             edit_task_form(st.session_state.edit_task_id)
 
-        elif st.session_state.view == "create":
-            tasks_form()
+    elif selected == "Agregar Tarea":
+        tasks_form()
 
     # ======================
     # AGENDA

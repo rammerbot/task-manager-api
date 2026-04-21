@@ -8,70 +8,137 @@ from database.deps import Session
 
 def adjust_task_duration(task, performance_score):
     """
-    Ajusta duración según rendimiento histórico
+    Ajusta la duración de la tarea.
+    Si la tarea es flexible y tiene un histórico de fallas (<40%), 
+    reducimos el tiempo para disminuir la fricción psicológica.
     """
-    base = 60  # minutos
-
-    if performance_score < 50:
-        return timedelta(minutes=30)
-    elif performance_score > 80:
-        return timedelta(minutes=90)
+    base_minutes = 60
     
-    return timedelta(minutes=60)
+    if task.flexible:
+        if performance_score < 40:
+            return timedelta(minutes=30)  # Tarea más corta, más fácil de empezar
+        elif performance_score > 80:
+            return timedelta(minutes=90)  # Estado de flujo, aprovechar el impulso
+            
+    return timedelta(minutes=base_minutes)
 
+def is_in_energy_peak(current_time, peak_preference):
+    """Evalúa si la hora actual coincide con el pico de energía del usuario"""
+    hour = current_time.hour
+    if peak_preference == "Mañana" and 6 <= hour < 12: return True
+    if peak_preference == "Tarde" and 12 <= hour < 18: return True
+    if peak_preference == "Noche" and 18 <= hour <= 23: return True
+    return False
 
-def generate_adaptive_schedule(user_data, work_blocks, tasks, performance):
-    today = datetime.now().date()
-
-    wake = datetime.combine(today, user_data.wake_up)
-    sleep = datetime.combine(today, user_data.sleep_time)
-
-    current = wake
+def generate_adaptive_schedule(user_data, work_data_list, tasks, performance, start_date, days=7):
     schedule = []
-
-    # Orden inteligente
+    
+    # 1. Configuración de Prioridades
+    priority_weight = {"Alta": 3, "Media": 2, "Baja": 1}
+    energy_peak = work_data_list[0].energy_peak_hours if work_data_list else "Mañana"
+    
+    # 2. Orden Inteligente: Prioridad Alta + Peor Rendimiento van primero para asegurar su ejecución
     tasks_sorted = sorted(
         tasks,
         key=lambda t: (
-            performance.get(t.id, 50),  # peor rendimiento primero
-            {"Alta": 3, "Media": 2, "Baja": 1}.get(t.priority, 1)
+            -priority_weight.get(t.priority, 1), 
+            performance.get(t.id, 50) 
         )
     )
 
-    for task in tasks_sorted:
+    # Diccionario para controlar cuándo fue la última vez que se agendó una tarea
+    last_scheduled_date = {}
+    break_duration = timedelta(minutes=15) # Buffer de descanso entre tareas
 
-        duration = adjust_task_duration(
-            task,
-            performance.get(task.id, 50)
-        )
+    # 3. Bucle Multi-día
+    for day_offset in range(days):
+        current_day = start_date + timedelta(days=day_offset)
+        
+        # Horarios límite del día
+        wake = datetime.combine(current_day, user_data.wake_up)
+        sleep = datetime.combine(current_day, user_data.sleep_time)
+        if sleep <= wake:
+            sleep += timedelta(days=1) # Manejar si duerme pasada la medianoche
 
-        while current + duration <= sleep:
+        # Extraer bloques de trabajo para el día de hoy
+        work_blocks = []
+        for w in work_data_list:
+            ws = datetime.combine(current_day, w.start_hour)
+            we = datetime.combine(current_day, w.end_hour)
+            if we <= ws:
+                we += timedelta(days=1)
+            work_blocks.append((ws, we))
+        
+        work_blocks.sort(key=lambda x: x[0])
 
-            conflict = False
+        # 4. Calcular "Huecos Libres" exactos cruzando vigilia con trabajo
+        free_slots = []
+        current_time = wake
+        for ws, we in work_blocks:
+            if current_time < ws:
+                free_slots.append([current_time, ws])
+            current_time = max(current_time, we)
+        if current_time < sleep:
+            free_slots.append([current_time, sleep])
 
-            for wb in work_blocks:
-                if not (current + duration <= wb[0] or current >= wb[1]):
-                    current = wb[1]
-                    conflict = True
-                    break
+        # 5. Intentar agendar tareas en los huecos libres
+        tasks_for_today = tasks_sorted.copy()
+        
+        for slot in free_slots:
+            slot_start = slot[0]
+            slot_end = slot[1]
+            
+            i = 0
+            while i < len(tasks_for_today) and slot_start < slot_end:
+                task = tasks_for_today[i]
+                
+                # --- Control de Frecuencia ---
+                last_date = last_scheduled_date.get(task.id)
+                if last_date:
+                    days_since_last = (current_day - last_date).days
+                    if task.frecuency == "Interdiaria" and days_since_last < 2:
+                        i += 1; continue
+                    if task.frecuency == "Semanal" and days_since_last < 7:
+                        i += 1; continue
+                # -----------------------------
 
-            if conflict:
-                continue
-
-            schedule.append({
-                "task_id": task.id,
-                "start_time": current.time(),
-                "end_time": (current + duration).time(),
-                "date": today
-            })
-
-            current += duration
-            break
+                duration = adjust_task_duration(task, performance.get(task.id, 50))
+                
+                # --- Alineación de Energía (Heurística) ---
+                # Si es de alta prioridad pero NO estamos en el pico de energía,
+                # y la tarea es flexible, intentamos saltarla para que caiga en un hueco mejor.
+                in_peak = is_in_energy_peak(slot_start, energy_peak)
+                if task.priority == "Alta" and task.flexible and not in_peak:
+                    # Movemos la tarea al final de la cola para este día
+                    tasks_for_today.append(tasks_for_today.pop(i))
+                    continue
+                # ------------------------------------------
+                
+                # Validar si la tarea cabe en el hueco actual
+                if slot_start + duration <= slot_end:
+                    schedule.append({
+                        "task_id": task.id,
+                        "date": current_day,
+                        "start_time": slot_start.time(),
+                        "end_time": (slot_start + duration).time(),
+                        "status": "Pendiente"
+                    })
+                    
+                    # Adelantar el reloj + inyectar descanso cognitivo
+                    slot_start += duration + break_duration
+                    
+                    # Registrar cuándo se agendó y removerla de las pendientes de HOY
+                    last_scheduled_date[task.id] = current_day
+                    tasks_for_today.pop(i)
+                else:
+                    # Si no cabe, probar con la siguiente tarea de la lista (más pequeña/baja prioridad)
+                    i += 1
 
     return schedule
 
 def regenerate_schedule_internal(db: Session, user_id: int):
     from models.scheduled_tasks import ScheduledTaskModel
+    # Evita importaciones circulares asegurándote que estén bien estructuradas
     from services.adaptive_schedule import generate_adaptive_schedule
     from services.performance import get_task_performance
 
@@ -92,12 +159,6 @@ def regenerate_schedule_internal(db: Session, user_id: int):
     if not user_data or not tasks:
         return
 
-    work_blocks = []
-    for w in work_data:
-        start = datetime.combine(today, w.start_hour)
-        end = datetime.combine(today, w.end_hour)
-        work_blocks.append((start, end))
-
     performance = get_task_performance(db, user_id)
 
     db.query(ScheduledTaskModel)\
@@ -106,11 +167,14 @@ def regenerate_schedule_internal(db: Session, user_id: int):
             ScheduledTaskModel.date >= today
         ).delete()
 
+    # 🔥 FIX: Pasamos work_data directamente, e incluimos start_date y days
     schedule = generate_adaptive_schedule(
         user_data,
-        work_blocks,
+        work_data,
         tasks,
-        performance
+        performance,
+        start_date=today,
+        days=7
     )
 
     for item in schedule:

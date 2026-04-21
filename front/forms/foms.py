@@ -2,7 +2,7 @@ import streamlit as st
 import requests
 import pandas as pd
 
-from services.get_headers import api_post, api_request
+from services.get_headers import api_post, api_request, api_get
 
 
 # Formulario para editar el perfil del usuario
@@ -10,7 +10,7 @@ def profile_form():
     with st.form("profile_form"):
         name = st.text_input("Nombre")
         age = st.number_input("Edad", min_value=0, max_value=120)
-        dias = st.multiselect("Días", ["Lunes","Martes","Miércoles","Jueves","Viernes","Sábado","Domingo"])
+        dias = st.multiselect("Días", ["Lunes","Martes","Miércoles","Jueves","Viernes","Sábado"])
         wake_up = st.time_input("Hora de despertar")
         sleep_time = st.time_input("Hora de dormir")
         submit = st.form_submit_button("Guardar")
@@ -39,7 +39,7 @@ def work_form():
         st.session_state.data = []
 
     with st.form(key="work_form"):
-        work_days = st.multiselect("seleccione los dias de trabajo", ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes"], key="work_days")
+        work_days = st.multiselect("seleccione los dias de trabajo", ["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"], key="work_days")
         start_hour = st.time_input("Hora de inicio de trabajo", key="start_hour", value="00:00")
         end_hour = st.time_input("Hora de fin de trabajo", key="end_hour", value="00:00")
         work_type = st.selectbox("Tipo de trabajo", ["Oficina", "Remoto", "Mixto"], key="work_type")
@@ -173,11 +173,18 @@ def generate_schedule():
 def edit_task_form(task_id: int):
     st.title("✏️ Editar tarea")
 
-    task = st.session_state.get("edit_task")
+    # 🔥 obtener tarea desde backend
+    res = api_get(f"fixed_tasks/{task_id}")
 
-    if not task:
-        st.warning("No hay tarea seleccionada")
+    if not res:
+        st.error("Error de conexión")
         return
+
+    if res.status_code != 200:
+        st.error(f"Error {res.status_code}: {res.text}")
+        return
+
+    task = res.json()
 
     with st.form("edit_task_form"):
 
@@ -205,6 +212,7 @@ def edit_task_form(task_id: int):
 
         submit = st.form_submit_button("Guardar cambios")
 
+    # 🔥 fuera del form
     if submit:
 
         payload = {
@@ -216,15 +224,28 @@ def edit_task_form(task_id: int):
             "frecuency": frecuency
         }
 
-        res = api_request("PUT", f"update_tasks/{task['id']}", payload)
+        with st.spinner("Actualizando tarea..."):
+            res = api_request(
+                "PUT",
+                f"update_tasks/{task_id}",
+                json=payload
+            )
 
-        if res and res.status_code == 200:
+        if not res:
+            st.error("Error de conexión")
+            return
+
+        if res.status_code == 200:
             st.success("Tarea actualizada")
-            st.session_state.page = "tasks"
+
+            st.session_state.view = "list"
+            st.session_state.edit_task_id = None
+
             st.rerun()
         else:
-            st.error("Error al actualizar")
+            st.error(f"Error {res.status_code}: {res.text}")
 
+    # 🔙 botón volver
     if st.button("⬅ Volver"):
         st.session_state.view = "list"
         st.session_state.edit_task_id = None

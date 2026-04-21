@@ -6,7 +6,7 @@ from requests import Session
 import pandas as pd
 
 from services.get_headers import get_headers, api_get, api_put, get_status_style, get_priority_style, api_request
-import requests
+from forms.foms import work_form, profile_form
 
 
 # Función para mostrar los datos del usuario
@@ -16,8 +16,16 @@ def user_data():
     res = api_get("user_data")
 
     if res:
-        df = pd.DataFrame(res.json())
-        st.dataframe(df)
+        if res.status_code == 200:
+            df = pd.DataFrame(res.json())
+            if not df.empty:    
+                st.dataframe(df)
+                st.button("Editar perfil", on_click=profile_form)
+            else:
+                profile_form()
+        else:
+            st.error("Error o no autorizado")
+        
 
 # Función para mostrar el perfil de trabajo del usuario
 def work_profile():
@@ -30,7 +38,11 @@ def work_profile():
     res = api_get("work_profile")
     if res.status_code == 200:
         df = pd.DataFrame(res.json())
-        st.dataframe(df)
+        if not df.empty:
+            st.dataframe(df)
+            st.button("Editar perfil de trabajo", on_click=work_form)
+        else:
+            work_form()
     else:
         st.error("Error o no autorizado")
 
@@ -202,102 +214,126 @@ def get_schedule():
                         )
                         st.rerun()
 
-import pandas as pd
-import streamlit as st
 
-import streamlit as st
-import pandas as pd
 
 def metrics_dashboard():
-
     st.title("📊 Dashboard de Rendimiento")
 
-    # =========================
-    # 📅 MÉTRICAS DIARIAS
-    # =========================
     daily = api_get("metrics/daily")
-
-    if daily:
-        data = daily.json()
-
-        st.subheader("📅 Hoy")
-
-        col1, col2, col3, col4 = st.columns(4)
-
-        col1.metric("Total tareas", data["total_tasks"])
-        col2.metric("✅ Completadas", data["completed"])
-        col3.metric("❌ Falladas", data["failed"])
-        col4.metric("⏳ Pendientes", data["pending"])
-
-        # Barra de progreso
-        st.progress(data["completion_rate"] / 100)
-
-        st.caption(f"Cumplimiento: {data['completion_rate']}%")
-
-    # =========================
-    # 📊 MÉTRICAS SEMANALES
-    # =========================
     weekly = api_get("metrics/weekly")
+    monthly = api_get("metrics/monthly") # 🔥 Nueva llamada
+    history = api_get("metrics/history?days=7")
 
-    if weekly:
-        data = weekly.json()
+    # =========================
+    # 📅 PESTAÑAS (TABS)
+    # =========================
+    tab_daily, tab_weekly, tab_monthly = st.tabs(["📅 Hoy", "📊 Semana", "📆 Mes"])
 
-        st.subheader("📊 Semana")
+    with tab_daily:
+        if daily and daily.status_code == 200:
+            data = daily.json()
+            
+            # Reorganizamos para darle protagonismo al cumplimiento y al delta
+            col1, col2, col3, col4 = st.columns(4)
+            col1.metric("✅ Completadas", data["completed"])
+            col2.metric("❌ Falladas", data["failed"])
+            col3.metric("⏳ Pendientes", data["pending"])
+            
+            # 🔥 Aquí ocurre la magia del Delta
+            col4.metric(
+                "📈 Cumplimiento", 
+                f"{data['completion_rate']}%", 
+                f"{data['delta_rate']}% vs Ayer"
+            )
 
-        col1, col2, col3 = st.columns(3)
+            st.progress(min(1.0, max(0.0, data["completion_rate"] / 100.0)))
 
-        col1.metric("Total", data["total_tasks"])
-        col2.metric("Completadas", data["completed"])
-        col3.metric("Falladas", data["failed"])
+    with tab_weekly:
+        if weekly and weekly.status_code == 200:
+            data = weekly.json()
+            
+            col1, col2, col3 = st.columns(3)
+            col1.metric("✅ Completadas", data["completed"])
+            col2.metric("❌ Falladas", data["failed"])
+            
+            col3.metric(
+                "📈 Cumplimiento", 
+                f"{data['completion_rate']}%", 
+                f"{data['delta_rate']}% vs Semana Pasada"
+            )
 
-        st.progress(data["completion_rate"] / 100)
-        st.caption(f"Cumplimiento semanal: {data['completion_rate']}%")
+            st.progress(min(1.0, max(0.0, data["completion_rate"] / 100.0)))
+
+    with tab_monthly:
+        if monthly and monthly.status_code == 200:
+            data = monthly.json()
+            
+            col1, col2, col3 = st.columns(3)
+            col1.metric("✅ Completadas", data["completed"])
+            col2.metric("❌ Falladas", data["failed"])
+            
+            col3.metric(
+                "📈 Cumplimiento", 
+                f"{data['completion_rate']}%", 
+                f"{data['delta_rate']}% vs Mes Pasado"
+            )
+
+            st.progress(min(1.0, max(0.0, data["completion_rate"] / 100.0)))
+
+    st.markdown("---")
 
     # =========================
     # 📈 HISTÓRICO (TENDENCIA)
     # =========================
-    history = api_get("metrics/history?days=7")
-
-    if history:
+    st.subheader("📈 Tendencia últimos 7 días")
+    
+    if history and history.status_code == 200:
         data = history.json()
+        if data:
+            df = pd.DataFrame.from_dict(data, orient="index")
+            df.index = pd.to_datetime(df.index)
+            df = df.sort_index()
 
-        df = pd.DataFrame.from_dict(data, orient="index")
-        df.index = pd.to_datetime(df.index)
-        df = df.sort_index()
+            st.area_chart(df["rate"])
 
-        st.subheader("📈 Tendencia últimos 7 días")
-
-        st.line_chart(df["rate"])
-
-        # Tabla limpia opcional
-        with st.expander("Ver detalle"):
-            df_display = df.copy()
-            df_display["rate"] = df_display["rate"].astype(str) + "%"
-            st.dataframe(df_display)
+            with st.expander("Ver detalle en tabla"):
+                df_display = df.copy()
+                df_display["rate"] = df_display["rate"].astype(str) + "%"
+                st.dataframe(df_display, use_container_width=True)
+        else:
+            st.info("Aún no hay suficientes datos históricos.")
 
 
 def recommendations_dashboard():
-    st.title("🧠 Recomendaciones Inteligentes")
+    st.markdown("---")
+    st.title("🧠 Insights y Autocorrecciones del Sistema")
+    st.caption("El algoritmo analiza tus patrones de éxito y fracaso para optimizar tu agenda de mañana.")
 
     res = api_get("recommendations")
 
     if not res:
-        st.warning("No hay datos")
+        st.warning("No se pudo cargar el análisis.")
         return
 
     data = res.json()
-    recs = data["recommendations"]
+    recs = data.get("recommendations", [])
 
+    if not recs:
+        st.info("Sigue completando tareas para generar insights.")
+        return
+
+    # Renderizado semántico basado en el tipo de recomendación
     for rec in recs:
-        st.markdown(f"""
-        <div style="
-            background-color: #1f2937;
-            padding: 15px;
-            border-radius: 12px;
-            margin-bottom: 10px;
-            color: white;
-            font-size: 16px;
-        ">
-            {rec}
-        </div>
-        """, unsafe_allow_html=True)
+        rec_type = rec.get("type", "info")
+        icon = rec.get("icon", "💡")
+        message = rec.get("message", "")
+
+        # Mapeamos los tipos a los componentes de Streamlit
+        if rec_type == "success":
+            st.success(f"**{icon}** {message}")
+        elif rec_type == "warning":
+            st.warning(f"**{icon}** {message}")
+        elif rec_type == "error":
+            st.error(f"**{icon}** {message}")
+        else:
+            st.info(f"**{icon}** {message}")

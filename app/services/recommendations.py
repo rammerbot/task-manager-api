@@ -1,77 +1,94 @@
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import date
 
+def get_time_of_day(start_time):
+    """Clasifica una hora en mañana, tarde o noche."""
+    hour = start_time.hour
+    if 6 <= hour < 12: return "Mañana"
+    if 12 <= hour < 18: return "Tarde"
+    return "Noche"
 
-def generate_recommendations(schedule):
+def generate_recommendations(schedule, work_profile):
     """
-    schedule: lista de tareas con status, prioridad, horarios
+    Genera recomendaciones heurísticas basadas en el historial del usuario.
+    schedule: Lista de ScheduledTaskModel con la relación .task cargada.
+    work_profile: Instancia de WorkModel del usuario.
     """
-
-    recommendations = []
+    recs = []
 
     if not schedule:
-        return ["No hay datos suficientes para generar recomendaciones"]
+        return [{"type": "info", "icon": "ℹ️", "message": "Aún no hay suficientes datos para analizar tu rendimiento."}]
 
     total = len(schedule)
-    completed = sum(1 for t in schedule if t.status == "Completada")
-    failed = sum(1 for t in schedule if t.status == "No realizada")
+    completed_tasks = [t for t in schedule if t.status == "Completada"]
+    failed_tasks = [t for t in schedule if t.status == "No realizada"]
 
-    completion_rate = (completed / total) * 100
+    completed = len(completed_tasks)
+    failed = len(failed_tasks)
+    completion_rate = (completed / total) * 100 if total > 0 else 0
 
-    # 🔹 1. Recomendación general por rendimiento
+    energy_peak = work_profile.energy_peak_hours if work_profile else "Mañana"
+
+    # 🔹 1. Análisis de Carga General y Consistencia
     if completion_rate >= 80:
-        recommendations.append("🔥 Excelente consistencia, puedes aumentar carga de tareas progresivamente.")
-    elif completion_rate >= 50:
-        recommendations.append("⚖️ Buen rendimiento, pero hay margen de mejora en consistencia.")
-    else:
-        recommendations.append("⚠️ Bajo cumplimiento, reduce carga o mejora planificación.")
+        recs.append({
+            "type": "success", "icon": "🔥", 
+            "message": "Excelente disciplina. Estás completando casi todo tu esquema. El sistema mantendrá las duraciones óptimas de tus tareas."
+        })
+    elif completion_rate < 50:
+        recs.append({
+            "type": "error", "icon": "⚠️", 
+            "message": "Tu nivel de cumplimiento está por debajo del 50%. Es probable que estés sobreestimando tu tiempo libre. Te sugiero eliminar 1 o 2 tareas fijas de baja prioridad."
+        })
 
-    # 🔹 2. Análisis por prioridad
-    priority_fail = defaultdict(int)
-
-    for task in schedule:
-        if task.status == "No realizada":
-            priority_fail[task.task.priority] += 1
-
-    if priority_fail:
-        worst_priority = max(priority_fail, key=priority_fail.get)
-
-        if worst_priority == "Alta":
-            recommendations.append("🚨 Estás fallando tareas de ALTA prioridad. Reorganiza tu día.")
-        elif worst_priority == "Media":
-            recommendations.append("⚠️ Las tareas medias no se están completando bien.")
+    # 🔹 2. Análisis de Energía y Franjas Horarias
+    if failed_tasks:
+        failed_by_period = defaultdict(int)
+        for t in failed_tasks:
+            period = get_time_of_day(t.start_time)
+            failed_by_period[period] += 1
+        
+        worst_period = max(failed_by_period, key=failed_by_period.get)
+        
+        if worst_period == energy_peak:
+            recs.append({
+                "type": "warning", "icon": "⚡", 
+                "message": f"Estás fallando muchas tareas en la **{worst_period}**, que es tu pico de energía declarado. Considera revisar si este sigue siendo tu mejor momento del día en tu perfil de trabajo."
+            })
         else:
-            recommendations.append("ℹ️ Fallas en tareas de baja prioridad (impacto menor).")
+            recs.append({
+                "type": "info", "icon": "🔋", 
+                "message": f"Detecté un bajón de rendimiento en la **{worst_period}**. El sistema intentará programar tus tareas flexibles de alta prioridad en tus horas de mayor energía ({energy_peak})."
+            })
 
-    # 🔹 3. Análisis por horario (energía)
-    morning_fail = 0
-    night_fail = 0
+    # 🔹 3. Análisis de Prioridades Críticas
+    failed_high_priority = [t for t in failed_tasks if t.task.priority == "Alta"]
+    if failed_high_priority:
+        failed_count = len(failed_high_priority)
+        recs.append({
+            "type": "error", "icon": "🚨", 
+            "message": f"Has fallado **{failed_count} tareas de Alta Prioridad**. El sistema les dará precedencia absoluta mañana y las colocará inmediatamente después de tu hora de despertar o inicio de turno."
+        })
 
-    for task in schedule:
-        hour = int(str(task.start_time).split(":")[0])
+    # 🔹 4. Análisis de Tareas Flexibles (Fricción Psicológica)
+    failed_flexible = [t for t in failed_tasks if t.task.flexible]
+    if len(failed_flexible) >= 3:
+        recs.append({
+            "type": "success", "icon": "🧠", 
+            "message": "Noté que postergas tareas flexibles. El algoritmo ha **reducido automáticamente la duración de estas tareas a 30 minutos** en tus próximas agendas para disminuir la fricción y ayudarte a empezar."
+        })
 
-        if task.status == "No realizada":
-            if hour < 12:
-                morning_fail += 1
-            else:
-                night_fail += 1
+    # 🔹 5. Análisis de Categorías (¿Qué área de la vida se está descuidando?)
+    if failed_tasks:
+        failed_by_type = defaultdict(int)
+        for t in failed_tasks:
+            failed_by_type[t.task.task_type] += 1
+        
+        most_failed_type = max(failed_by_type, key=failed_by_type.get)
+        if failed_by_type[most_failed_type] >= 2:
+            recs.append({
+                "type": "warning", "icon": "⚖️", 
+                "message": f"Estás descuidando el área de **{most_failed_type}**. Intenta no agendar otras actividades hasta que logres estabilizar esta categoría."
+            })
 
-    if morning_fail > night_fail:
-        recommendations.append("🌅 Tu rendimiento en la mañana es bajo. Considera tareas simples.")
-    elif night_fail > morning_fail:
-        recommendations.append("🌙 Tu rendimiento cae en la tarde/noche.")
-
-    # 🔹 4. Sobrecarga
-    if total > 10:
-        recommendations.append("📉 Tienes demasiadas tareas. Reduce carga diaria.")
-
-    # 🔹 5. Consistencia
-    last_days = sorted(schedule, key=lambda x: x.date, reverse=True)[:5]
-    streak = sum(1 for t in last_days if t.status == "Completada")
-
-    if streak >= 4:
-        recommendations.append("📈 Alta consistencia reciente. Mantén el ritmo.")
-    elif streak <= 2:
-        recommendations.append("📉 Baja consistencia reciente. Ajusta tu rutina.")
-
-    return recommendations
+    return recs
