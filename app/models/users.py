@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Time
+from sqlalchemy import Column, Integer, String, Time, Date
 from database.connection import Base
 
 class UserDataModel(Base):
@@ -19,4 +19,10 @@ class UserModel(Base):
     id = Column(Integer, primary_key=True, index=True)
     name = Column(String, unique=True, nullable=False)
     password = Column(String, nullable=False)
+    
+    # --- Gamification Fields ---
+    xp = Column(Integer, default=0, nullable=False)
+    level = Column(Integer, default=1, nullable=False)
+    current_streak = Column(Integer, default=0, nullable=False)
+    last_active_date = Column(Date, nullable=True)
 

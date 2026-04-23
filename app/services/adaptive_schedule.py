@@ -106,12 +106,12 @@ def generate_adaptive_schedule(user_data, work_data_list, tasks, performance, st
                 
                 # --- Alineación de Energía (Heurística) ---
                 # Si es de alta prioridad pero NO estamos en el pico de energía,
-                # y la tarea es flexible, intentamos saltarla para que caiga en un hueco mejor.
+                # preferiblemente la movemos a otro hueco, pero para evitar que 
+                # desaparezca si no hay huecos en el pico, permitiremos que se agende.
                 in_peak = is_in_energy_peak(slot_start, energy_peak)
-                if task.priority == "Alta" and task.flexible and not in_peak:
-                    # Movemos la tarea al final de la cola para este día
-                    tasks_for_today.append(tasks_for_today.pop(i))
-                    continue
+                # if task.priority == "Alta" and task.flexible and not in_peak:
+                #     i += 1
+                #     continue
                 # ------------------------------------------
                 
                 # Validar si la tarea cabe en el hueco actual
@@ -123,6 +123,7 @@ def generate_adaptive_schedule(user_data, work_data_list, tasks, performance, st
                         "end_time": (slot_start + duration).time(),
                         "status": "Pendiente"
                     })
+                    print(f"[TRACE] Tarea {task.task_name} asignada de {slot_start.time()} a {(slot_start + duration).time()}")
                     
                     # Adelantar el reloj + inyectar descanso cognitivo
                     slot_start += duration + break_duration
@@ -131,6 +132,7 @@ def generate_adaptive_schedule(user_data, work_data_list, tasks, performance, st
                     last_scheduled_date[task.id] = current_day
                     tasks_for_today.pop(i)
                 else:
+                    print(f"[TRACE] Tarea {task.task_name} ({duration}) NO cabe en el hueco {slot_start.time()} - {slot_end.time()}")
                     # Si no cabe, probar con la siguiente tarea de la lista (más pequeña/baja prioridad)
                     i += 1
 
@@ -138,53 +140,61 @@ def generate_adaptive_schedule(user_data, work_data_list, tasks, performance, st
 
 def regenerate_schedule_internal(db: Session, user_id: int):
     from models.scheduled_tasks import ScheduledTaskModel
-    # Evita importaciones circulares asegurándote que estén bien estructuradas
-    from services.adaptive_schedule import generate_adaptive_schedule
     from services.performance import get_task_performance
 
     today = datetime.today().date()
+    print(f"[DEBUG] Ejecutando regenerate_schedule_internal para user_id={user_id}")
 
-    user_data = db.query(UserDataModel)\
-        .filter(UserDataModel.user_id == user_id)\
-        .first()
+    try:
+        user_data = db.query(UserDataModel)\
+            .filter(UserDataModel.user_id == user_id)\
+            .first()
 
-    work_data = db.query(WorkModel)\
-        .filter(WorkModel.user_id == user_id)\
-        .all()
+        work_data = db.query(WorkModel)\
+            .filter(WorkModel.user_id == user_id)\
+            .all()
 
-    tasks = db.query(TaskModel)\
-        .filter(TaskModel.user_id == user_id)\
-        .all()
+        tasks = db.query(TaskModel)\
+            .filter(TaskModel.user_id == user_id)\
+            .all()
 
-    if not user_data or not tasks:
-        return
+        if not user_data or not tasks:
+            return
 
-    performance = get_task_performance(db, user_id)
+        performance = get_task_performance(db, user_id)
 
-    db.query(ScheduledTaskModel)\
-        .filter(
-            ScheduledTaskModel.user_id == user_id,
-            ScheduledTaskModel.date >= today
-        ).delete()
+        # 🔥 FIX: evitar locks pesados
+        db.query(ScheduledTaskModel)\
+            .filter(
+                ScheduledTaskModel.user_id == user_id,
+                ScheduledTaskModel.date >= today
+            ).delete(synchronize_session=False)
 
-    # 🔥 FIX: Pasamos work_data directamente, e incluimos start_date y days
-    schedule = generate_adaptive_schedule(
-        user_data,
-        work_data,
-        tasks,
-        performance,
-        start_date=today,
-        days=7
-    )
+        schedule = generate_adaptive_schedule(
+            user_data,
+            work_data,
+            tasks,
+            performance,
+            start_date=today,
+            days=7
+        )
 
-    for item in schedule:
-        db.add(ScheduledTaskModel(
-            user_id=user_id,
-            task_id=item["task_id"],
-            date=item["date"],
-            start_time=item["start_time"],
-            end_time=item["end_time"],
-            status="Pendiente"
-        ))
+        print(f"[DEBUG] Tareas generadas por el algoritmo: {len(schedule)}")
 
-    db.commit()
+        for item in schedule:
+            new_task = ScheduledTaskModel(
+                user_id=user_id,
+                task_id=item["task_id"],
+                date=item["date"],
+                start_time=item["start_time"],
+                end_time=item["end_time"],
+                status="Pendiente",
+                is_active=True
+            )
+            db.add(new_task)
+
+        db.commit()
+
+    except Exception as e:
+        db.rollback()
+        raise e

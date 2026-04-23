@@ -1,14 +1,14 @@
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, declarative_base
 
-# 🔹 Cambia esto según entorno
-DATABASE_URL = "sqlite:///./dev.db"
-# Para PostgreSQL después:
-# DATABASE_URL = "postgresql://user:password@localhost/db_name"
+DATABASE_URL = "postgresql://root:root@localhost:5432/taskdb"
 
 engine = create_engine(
     DATABASE_URL,
-    connect_args={"check_same_thread": False}  # solo SQLite
+    pool_pre_ping=True,
+    pool_size=10,
+    max_overflow=20,
+    echo=False  # poner True solo para debug
 )
 
 SessionLocal = sessionmaker(

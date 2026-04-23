@@ -17,7 +17,7 @@ from models.work import WorkModel
 from models.tasks import TaskModel
 from database.deps import get_current_user
 from services.login import create_access_token, SECRET_KEY, ALGORITHM, verify_password, hash_password
-from services.adaptive_schedule import regenerate_schedule_internal, generate_adaptive_schedule
+from services.adaptive_schedule import generate_adaptive_schedule, regenerate_schedule_internal
 from services.performance import get_task_performance
 
 from services.schedule import generate_schedule_continuous
@@ -101,8 +101,10 @@ def create_or_update_user_data(
 
     db.commit()
 
-    # 🔥 trigger
-    regenerate_schedule_internal(db, current_user.id)
+    try:
+        regenerate_schedule_internal(db, current_user.id)
+    except Exception as e:
+        print(f"Auto-regenerate failed: {e}")
 
     return {"message": "Perfil actualizado"}
 
@@ -136,7 +138,10 @@ def create_or_update_work(
                 db.add(work)
                 db.commit()
 
-                regenerate_schedule_internal(db, current_user.id)
+                try:
+                    regenerate_schedule_internal(db, current_user.id)
+                except Exception as e:
+                    print(f"Auto-regenerate failed: {e}")
 
                 return {"message": "Trabajo creado"}
             except Exception as e:
@@ -150,7 +155,10 @@ def create_or_update_work(
 
         db.commit()
 
-        regenerate_schedule_internal(db, current_user.id)
+        try:
+            regenerate_schedule_internal(db, current_user.id)
+        except Exception as e:
+            print(f"Auto-regenerate failed: {e}")
 
         return {"message": "Trabajo actualizado"}
     except Exception as e:
@@ -180,20 +188,22 @@ def create_task(
 
     # 3. Creación normal
     task = TaskModel(
-        user_id=current_user.id,
-        task_name=form.task_name,
-        task_description=form.task_description,
-        flexible=int(form.flexible),
-        task_type=form.task_type.value,
-        priority=form.priority.value,
-        frecuency=form.frecuency.value
+    user_id=current_user.id,
+    task_name=form.task_name,
+    task_description=form.task_description,
+    flexible=bool(form.flexible),  # 🔥 FIX
+    task_type=form.task_type.value,
+    priority=form.priority.value,
+    frecuency=form.frecuency.value
     )
 
     db.add(task)
     db.commit()
 
-    # Regenerar el horario considerando la nueva tarea
-    regenerate_schedule_internal(db, current_user.id)
+    try:
+        regenerate_schedule_internal(db, current_user.id)
+    except Exception as e:
+        print(f"Auto-regenerate failed: {e}")
 
     return {"message": "Tarea creada exitosamente"}
 
@@ -214,12 +224,59 @@ def delete_task(
     if not task:
         raise HTTPException(404, "No encontrada")
 
+    # Eliminar tareas programadas asociadas para evitar referencias nulas
+    db.query(ScheduledTaskModel).filter(ScheduledTaskModel.task_id == task_id).delete(synchronize_session=False)
+
     db.delete(task)
     db.commit()
 
-    regenerate_schedule_internal(db, current_user.id)
+    try:
+        regenerate_schedule_internal(db, current_user.id)
+    except Exception as e:
+        print(f"Auto-regenerate failed: {e}")
 
     return {"message": "Tarea eliminada"}
+
+@router.put("/fixed_tasks/{task_id}")
+def edit_task(
+    task_id: int,
+    form: TaskUserForm,
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(get_current_user)
+):
+    task = db.query(TaskModel).filter(
+        TaskModel.id == task_id,
+        TaskModel.user_id == current_user.id
+    ).first()
+
+    if not task:
+        raise HTTPException(404, "Tarea no encontrada")
+
+    # Check for duplicate name except for the current task
+    existing_task = db.query(TaskModel).filter(
+        TaskModel.user_id == current_user.id,
+        func.lower(TaskModel.task_name) == form.task_name.lower(),
+        TaskModel.id != task_id
+    ).first()
+
+    if existing_task:
+        raise HTTPException(status_code=400, detail="Ya tienes una tarea registrada con ese nombre.")
+
+    task.task_name = form.task_name
+    task.task_description = form.task_description
+    task.flexible = bool(form.flexible)
+    task.task_type = form.task_type.value
+    task.priority = form.priority.value
+    task.frecuency = form.frecuency.value
+
+    db.commit()
+    
+    try:
+        regenerate_schedule_internal(db, current_user.id)
+    except Exception as e:
+        print(f"Auto-regenerate failed: {e}")
+
+    return {"message": "Tarea actualizada exitosamente"}
 
 @router.get("/fixed_tasks/{task_id}")
 def get_task_by_id(
@@ -350,7 +407,8 @@ def get_schedule(db: Session = Depends(get_db),
         joinedload(ScheduledTaskModel.task)
     ).filter(
         ScheduledTaskModel.user_id == current_user.id,
-        ScheduledTaskModel.is_active == True
+        ScheduledTaskModel.is_active == True,
+        ScheduledTaskModel.task_id.isnot(None) # 🔥 Evitar referencias nulas
     ).all()
 
     return [
@@ -373,7 +431,7 @@ def update_task_status(
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
 ):
-    task = db.query(ScheduledTaskModel).filter(
+    task = db.query(ScheduledTaskModel).options(joinedload(ScheduledTaskModel.task)).filter(
         ScheduledTaskModel.id == task_id,
         ScheduledTaskModel.user_id == current_user.id
     ).first()
@@ -381,78 +439,51 @@ def update_task_status(
     if not task:
         raise HTTPException(404, "Tarea no encontrada")
 
+    old_status = task.status
     task.status = data.status
+
+    # --- Gamification Logic ---
+    if old_status != "Completada" and data.status == "Completada" and task.task:
+        user = db.query(UserModel).filter(UserModel.id == current_user.id).first()
+        
+        # Determine XP
+        priority_xp = {"Alta": 50, "Media": 30, "Baja": 10}
+        gained_xp = priority_xp.get(task.task.priority, 10)
+        
+        user.xp += gained_xp
+        user.level = (user.xp // 100) + 1
+
+        # Streak Logic
+        today = datetime.today().date()
+        if user.last_active_date == today:
+            pass # Ya sumó la racha hoy
+        elif user.last_active_date == today - timedelta(days=1):
+            user.current_streak += 1
+            user.last_active_date = today
+        else:
+            user.current_streak = 1
+            user.last_active_date = today
 
     db.commit()
     db.refresh(task)
 
     return {"message": "Estado actualizado"}
 
+@router.get("/gamification")
+def get_gamification(
+    db: Session = Depends(get_db),
+    current_user: UserModel = Depends(get_current_user)
+):
+    user = db.query(UserModel).filter(UserModel.id == current_user.id).first()
+    
+    return {
+        "xp": user.xp,
+        "level": user.level,
+        "current_streak": user.current_streak,
+        "next_level_xp": user.level * 100
+    }
+
 # Obtener metricas (Diarias, Semanales y Mensuales)
-
-@router.get("/metrics/daily", response_model=DailyMetrics)
-def get_daily_metrics(
-    target_date: date = None,
-    db: Session = Depends(get_db),
-    current_user: UserModel = Depends(get_current_user)
-):
-
-    if not target_date:
-        target_date = date.today()
-
-    tasks = db.query(ScheduledTaskModel).filter(
-        ScheduledTaskModel.user_id == current_user.id,
-        ScheduledTaskModel.date == target_date
-    ).all()
-
-    total = len(tasks)
-
-    completed = sum(1 for t in tasks if t.status == "Completada")
-    failed = sum(1 for t in tasks if t.status == "No realizada")
-    pending = sum(1 for t in tasks if t.status == "Pendiente")
-
-    completion_rate = (completed / total * 100) if total > 0 else 0
-
-    return {
-        "date": str(target_date),
-        "total_tasks": total,
-        "completed": completed,
-        "failed": failed,
-        "pending": pending,
-        "completion_rate": round(completion_rate, 2)
-    }
-
-@router.get("/metrics/weekly", response_model=WeeklyMetrics)
-def get_weekly_metrics(
-    db: Session = Depends(get_db),
-    current_user: UserModel = Depends(get_current_user)
-):
-
-    today = date.today()
-
-    week_start = today - timedelta(days=today.weekday())
-    week_end = week_start + timedelta(days=6)
-
-    tasks = db.query(ScheduledTaskModel).filter(
-        ScheduledTaskModel.user_id == current_user.id,
-        ScheduledTaskModel.date >= week_start,
-        ScheduledTaskModel.date <= week_end
-    ).all()
-
-    total = len(tasks)
-    completed = sum(1 for t in tasks if t.status == "Completada")
-    failed = sum(1 for t in tasks if t.status == "No realizada")
-
-    completion_rate = (completed / total * 100) if total > 0 else 0
-
-    return {
-        "week_start": str(week_start),
-        "week_end": str(week_end),
-        "total_tasks": total,
-        "completed": completed,
-        "failed": failed,
-        "completion_rate": round(completion_rate, 2)
-    }
 
 @router.get("/metrics/history")
 def get_metrics_history(
@@ -500,7 +531,10 @@ def get_recommendations(
     # Traemos las tareas programadas con su tarea padre unida (JOIN)
     schedule = db.query(ScheduledTaskModel)\
         .options(joinedload(ScheduledTaskModel.task))\
-        .filter(ScheduledTaskModel.user_id == current_user.id)\
+        .filter(
+            ScheduledTaskModel.user_id == current_user.id,
+            ScheduledTaskModel.task_id.isnot(None) # 🔥 Evitar referencias nulas
+        )\
         .all()
 
     # Traemos el perfil de trabajo para saber su pico de energía
@@ -520,59 +554,18 @@ def regenerate_schedule(
     db: Session = Depends(get_db),
     current_user: UserModel = Depends(get_current_user)
 ):
-
-    today = datetime.today().date()
-
-    user_data = db.query(UserDataModel)\
-        .filter(UserDataModel.user_id == current_user.id)\
-        .first()
-
-    work_data = db.query(WorkModel)\
-        .filter(WorkModel.user_id == current_user.id)\
-        .all()
-
-    tasks = db.query(TaskModel)\
-        .filter(TaskModel.user_id == current_user.id)\
-        .all()
-
+    user_data = db.query(UserDataModel).filter(UserDataModel.user_id == current_user.id).first()
+    tasks = db.query(TaskModel).filter(TaskModel.user_id == current_user.id).all()
+    
     if not user_data or not tasks:
-        raise HTTPException(400, "Datos incompletos")
-
-    # 🔹 rendimiento histórico
-    performance = get_task_performance(db, current_user.id)
-
-    # 🔹 limpiar SOLO futuro
-    db.query(ScheduledTaskModel)\
-        .filter(
-            ScheduledTaskModel.user_id == current_user.id,
-            ScheduledTaskModel.date >= today
-        ).delete()
-
-    # 🔥 FIX: Pasamos work_data directo y eliminamos el bucle for w in work_data anterior
-    schedule = generate_adaptive_schedule(
-        user_data,
-        work_data,  
-        tasks,
-        performance,
-        start_date=today,
-        days=7
-    )
-
-    # 🔹 guardar
-    for item in schedule:
-        new_task = ScheduledTaskModel(
-            user_id=current_user.id,
-            task_id=item["task_id"],
-            date=item["date"],
-            start_time=item["start_time"],
-            end_time=item["end_time"],
-            status="Pendiente"
-        )
-        db.add(new_task)
-
-    db.commit()
-
-    return {"message": "Schedule regenerado inteligentemente por 7 días"}
+        raise HTTPException(400, "Para generar la agenda necesitas tener configurado tu Perfil de Usuario y al menos una Tarea Fija.")
+        
+    try:
+        regenerate_schedule_internal(db, current_user.id)
+        return {"message": "Schedule regenerado"}
+    except Exception as e:
+        print(f"Error regenerando schedule: {e}")
+        raise HTTPException(500, "Error regenerando schedule")
 
 
 @router.get("/metrics/daily", response_model=DailyMetrics)
